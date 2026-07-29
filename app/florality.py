@@ -5,11 +5,12 @@ import logging
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from aiogram import Bot
@@ -69,6 +70,19 @@ class FloralityAvatarSyncResult:
 
 
 @dataclass(frozen=True)
+class FloralityAvatarUpdateResult:
+    downloaded_names: tuple[str, ...] = field(default_factory=tuple)
+    failed_names: tuple[str, ...] = field(default_factory=tuple)
+    unchanged: int = 0
+    no_avatar: int = 0
+    skipped_ambiguous: int = 0
+    skipped_missing_local: int = 0
+    recent_updates: int = 0
+    remaining: int = 0
+    activity_limited: bool = False
+
+
+@dataclass(frozen=True)
 class FloralityCategorySyncResult:
     processed_groups: int = 0
     matched_groups: int = 0
@@ -108,6 +122,24 @@ def _normalized_path(parts: list[object]) -> tuple[str, ...]:
 def _remote_member_id(member: dict[str, Any]) -> str | None:
     value = member.get("_id") or member.get("id")
     return str(value) if value else None
+
+
+def _timestamp_ms(value: object) -> int:
+    if isinstance(value, (int, float)):
+        timestamp = int(value)
+        return timestamp * 1000 if timestamp < 10_000_000_000 else timestamp
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    try:
+        timestamp = int(float(text))
+        return timestamp * 1000 if timestamp < 10_000_000_000 else timestamp
+    except ValueError:
+        pass
+    try:
+        return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return 0
 
 
 class FloralityClient:
@@ -229,6 +261,19 @@ class FloralityClient:
         if isinstance(data, list):
             return [item for item in data if isinstance(item, dict)]
         return None
+
+    async def get_member(self, remote_id: str) -> dict[str, Any] | None:
+        data = await self._request("GET", f"/members/{quote(remote_id, safe='')}")
+        return data if isinstance(data, dict) else None
+
+    async def get_recent_member_updates(self, limit: int = 50) -> list[dict[str, Any]] | None:
+        data = await self._request("GET", f"/activity?{urlencode({'limit': max(1, min(limit, 50))})}")
+        if not isinstance(data, dict):
+            return None
+        updates = data.get("recentMemberUpdates")
+        if not isinstance(updates, list):
+            return None
+        return [item for item in updates if isinstance(item, dict)]
 
     async def list_groups(self) -> list[dict[str, Any]] | None:
         data = await self._request("GET", "/groups")
@@ -404,6 +449,219 @@ class FloralityClient:
         path = Path(value)
         return path.is_file() and path.suffix.casefold() in {".jpg", ".jpeg"}
 
+    @staticmethod
+    def _avatar_fingerprint(remote_member: dict[str, Any]) -> str:
+        avatar = remote_member.get("avatar")
+        if avatar:
+            source: object = avatar
+        else:
+            avatar_url = str(remote_member.get("avatarUrl") or "").strip()
+            if avatar_url:
+                parsed = urlsplit(avatar_url)
+                query = urlencode(
+                    [(key, value) for key, value in parse_qsl(parsed.query) if key.casefold() != "v"]
+                )
+                source = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
+            else:
+                source = ""
+        encoded = json.dumps(source, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    async def _resolve_local_avatar_member(
+        self,
+        remote_member: dict[str, Any],
+        remote_id: str,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        local_id = await repo.get_local_id_for_external_id(PROVIDER, MEMBER_ENTITY, remote_id)
+        local_member = await repo.get_member_by_id(local_id) if local_id else None
+        if local_member:
+            return local_member, False
+
+        matches = await repo.find_members_by_names(
+            [
+                str(remote_member.get("name") or "").strip(),
+                str(remote_member.get("displayName") or "").strip(),
+            ]
+        )
+        if len({member["id"] for member in matches}) > 1:
+            return None, True
+        local_member = matches[0] if matches else None
+        if local_member:
+            await repo.set_external_id(PROVIDER, MEMBER_ENTITY, str(local_member["id"]), remote_id)
+        return local_member, False
+
+    @staticmethod
+    def _read_json_state(raw: str | None, fallback: Any) -> Any:
+        if not raw:
+            return fallback
+        try:
+            return json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return fallback
+
+    async def update_recent_member_avatars_from_florality(self) -> FloralityAvatarUpdateResult:
+        if not self.enabled:
+            return FloralityAvatarUpdateResult()
+
+        async with self._avatar_sync_lock:
+            updates = await self.get_recent_member_updates(limit=50)
+            if updates is None:
+                return FloralityAvatarUpdateResult(failed_names=("Florality API",))
+
+            cursor = self._read_json_state(
+                await repo.get_sync_state("florality_avatar_activity_cursor"),
+                {"updated_at": 0, "ids": []},
+            )
+            cursor_timestamp = int(cursor.get("updated_at") or 0) if isinstance(cursor, dict) else 0
+            cursor_ids = {
+                str(value)
+                for value in (cursor.get("ids") or [])
+            } if isinstance(cursor, dict) else set()
+
+            pending_data = self._read_json_state(
+                await repo.get_sync_state("florality_avatar_pending_updates"),
+                [],
+            )
+            pending = {
+                str(item.get("id")): item
+                for item in pending_data
+                if isinstance(item, dict) and item.get("id")
+            } if isinstance(pending_data, list) else {}
+
+            parsed_updates: list[dict[str, Any]] = []
+            for item in updates:
+                remote_id = str(item.get("id") or item.get("_id") or "").strip()
+                updated_at = _timestamp_ms(item.get("updatedAt"))
+                if not remote_id or not updated_at:
+                    continue
+                parsed = {
+                    "id": remote_id,
+                    "name": str(item.get("name") or remote_id).strip(),
+                    "updated_at": updated_at,
+                }
+                parsed_updates.append(parsed)
+                if updated_at > cursor_timestamp or (
+                    updated_at == cursor_timestamp and remote_id not in cursor_ids
+                ):
+                    previous = pending.get(remote_id)
+                    if not previous or int(previous.get("updated_at") or 0) < updated_at:
+                        pending[remote_id] = parsed
+
+            activity_limited = False
+            if parsed_updates:
+                newest_timestamp = max(int(item["updated_at"]) for item in parsed_updates)
+                newest_ids = sorted(
+                    str(item["id"])
+                    for item in parsed_updates
+                    if int(item["updated_at"]) == newest_timestamp
+                )
+                oldest_timestamp = min(int(item["updated_at"]) for item in parsed_updates)
+                activity_limited = len(updates) >= 50 and (
+                    not cursor_timestamp or oldest_timestamp > cursor_timestamp
+                )
+                await repo.set_sync_state(
+                    "florality_avatar_activity_cursor",
+                    json.dumps({"updated_at": newest_timestamp, "ids": newest_ids}),
+                )
+
+            await repo.set_sync_state(
+                "florality_avatar_pending_updates",
+                json.dumps(list(pending.values()), ensure_ascii=False),
+            )
+
+            batch_size = settings.florality_avatar_batch_size
+            batch = sorted(
+                pending.values(),
+                key=lambda item: (int(item.get("updated_at") or 0), str(item.get("id") or "")),
+                reverse=True,
+            )[:batch_size]
+            downloaded_names: list[str] = []
+            failed_names: list[str] = []
+            unchanged = 0
+            no_avatar = 0
+            skipped_ambiguous = 0
+            skipped_missing_local = 0
+            processed_ids: set[str] = set()
+
+            for index, pending_item in enumerate(batch):
+                remote_id = str(pending_item["id"])
+                remote_member = await self.get_member(remote_id)
+                if not remote_member:
+                    failed_names.append(str(pending_item.get("name") or remote_id))
+                else:
+                    name = str(
+                        remote_member.get("name")
+                        or remote_member.get("displayName")
+                        or pending_item.get("name")
+                        or remote_id
+                    ).strip()
+                    local_member, ambiguous = await self._resolve_local_avatar_member(remote_member, remote_id)
+                    if ambiguous:
+                        skipped_ambiguous += 1
+                        processed_ids.add(remote_id)
+                    elif not local_member:
+                        skipped_missing_local += 1
+                        processed_ids.add(remote_id)
+                    else:
+                        local_id = str(local_member["id"])
+                        fingerprint = self._avatar_fingerprint(remote_member)
+                        remote_updated_at = _timestamp_ms(remote_member.get("updatedAt")) or int(
+                            pending_item.get("updated_at") or 0
+                        )
+                        state = await repo.get_florality_avatar_state(remote_id)
+                        avatar_url = str(remote_member.get("avatarUrl") or "").strip()
+                        if not avatar_url:
+                            no_avatar += 1
+                            await repo.upsert_florality_avatar_state(
+                                remote_id, local_id, fingerprint, remote_updated_at, None
+                            )
+                            processed_ids.add(remote_id)
+                        elif (
+                            state
+                            and str(state.get("avatar_fingerprint")) == fingerprint
+                            and self._has_usable_avatar(local_member)
+                        ):
+                            unchanged += 1
+                            await repo.upsert_florality_avatar_state(
+                                remote_id,
+                                local_id,
+                                fingerprint,
+                                remote_updated_at,
+                                str(local_member.get("avatar_url") or ""),
+                            )
+                            processed_ids.add(remote_id)
+                        else:
+                            avatar_path = await self._download_member_avatar(remote_member, remote_id)
+                            if avatar_path and await repo.update_member_avatar_url(local_id, avatar_path):
+                                await repo.upsert_florality_avatar_state(
+                                    remote_id, local_id, fingerprint, remote_updated_at, avatar_path
+                                )
+                                downloaded_names.append(name)
+                                processed_ids.add(remote_id)
+                            else:
+                                failed_names.append(name)
+
+                if index + 1 < len(batch):
+                    await asyncio.sleep(settings.florality_avatar_delay_seconds)
+
+            for remote_id in processed_ids:
+                pending.pop(remote_id, None)
+            await repo.set_sync_state(
+                "florality_avatar_pending_updates",
+                json.dumps(list(pending.values()), ensure_ascii=False),
+            )
+            return FloralityAvatarUpdateResult(
+                downloaded_names=tuple(downloaded_names),
+                failed_names=tuple(failed_names),
+                unchanged=unchanged,
+                no_avatar=no_avatar,
+                skipped_ambiguous=skipped_ambiguous,
+                skipped_missing_local=skipped_missing_local,
+                recent_updates=len(parsed_updates),
+                remaining=len(pending),
+                activity_limited=activity_limited,
+            )
+
     async def sync_member_avatars_from_florality(
         self,
         excluded_remote_ids: set[str] | None = None,
@@ -433,21 +691,10 @@ class FloralityClient:
                 if remote_id in excluded_remote_ids:
                     continue
 
-                local_id = await repo.get_local_id_for_external_id(PROVIDER, MEMBER_ENTITY, remote_id)
-                local_member = await repo.get_member_by_id(local_id) if local_id else None
-                if not local_member:
-                    matches = await repo.find_members_by_names(
-                        [
-                            str(remote_member.get("name") or "").strip(),
-                            str(remote_member.get("displayName") or "").strip(),
-                        ]
-                    )
-                    if len({member["id"] for member in matches}) > 1:
-                        skipped_ambiguous += 1
-                        continue
-                    local_member = matches[0] if matches else None
-                    if local_member:
-                        await repo.set_external_id(PROVIDER, MEMBER_ENTITY, str(local_member["id"]), remote_id)
+                local_member, ambiguous = await self._resolve_local_avatar_member(remote_member, remote_id)
+                if ambiguous:
+                    skipped_ambiguous += 1
+                    continue
                 if not local_member:
                     skipped_missing_local += 1
                     continue
@@ -467,6 +714,13 @@ class FloralityClient:
                 remote_id = _remote_member_id(remote_member)
                 avatar_path = await self._download_member_avatar(remote_member, str(remote_id or ""))
                 if avatar_path and await repo.update_member_avatar_url(local_id, avatar_path):
+                    await repo.upsert_florality_avatar_state(
+                        str(remote_id or ""),
+                        local_id,
+                        self._avatar_fingerprint(remote_member),
+                        _timestamp_ms(remote_member.get("updatedAt")),
+                        avatar_path,
+                    )
                     downloaded_names.append(name)
                 else:
                     failed_names.append(name)
@@ -978,6 +1232,10 @@ async def sync_florality_member_avatars(
     excluded_remote_ids: set[str] | None = None,
 ) -> FloralityAvatarSyncResult:
     return await florality.sync_member_avatars_from_florality(excluded_remote_ids)
+
+
+async def update_florality_member_avatars() -> FloralityAvatarUpdateResult:
+    return await florality.update_recent_member_avatars_from_florality()
 
 
 async def sync_florality_imported_member_categories(offset: int = 0) -> FloralityCategorySyncResult:

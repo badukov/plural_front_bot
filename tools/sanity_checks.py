@@ -588,6 +588,50 @@ async def main() -> None:
             skipped_failed_batch = await fake_avatar_client.sync_member_avatars_from_florality(
                 set(failed_avatar_batch.failed_remote_ids)
             )
+
+            incremental_avatar_path = Path(tmp) / "incremental-avatar.jpg"
+            incremental_avatar_path.write_bytes(b"test-avatar")
+
+            class FakeIncrementalAvatarClient(FloralityClient):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.updated_at = "2026-07-29T10:00:00.000Z"
+                    self.avatar = "avatars::version-1"
+                    self.download_count = 0
+
+                @property
+                def enabled(self) -> bool:
+                    return True
+
+                async def get_recent_member_updates(self, limit: int = 50):
+                    return [
+                        {
+                            "id": "remote-imported-member",
+                            "name": "Florality Imported Member",
+                            "updatedAt": self.updated_at,
+                        }
+                    ]
+
+                async def get_member(self, remote_id: str):
+                    return {
+                        "_id": remote_id,
+                        "name": "Florality Imported Member",
+                        "avatar": self.avatar,
+                        "avatarUrl": "/test-avatar.webp?v=profile-update",
+                        "updatedAt": self.updated_at,
+                    }
+
+                async def _download_member_avatar(self, remote_member, remote_id: str) -> str:
+                    self.download_count += 1
+                    return str(incremental_avatar_path)
+
+            incremental_client = FakeIncrementalAvatarClient()
+            initial_incremental = await incremental_client.update_recent_member_avatars_from_florality()
+            incremental_client.updated_at = "2026-07-29T10:05:00.000Z"
+            profile_only_incremental = await incremental_client.update_recent_member_avatars_from_florality()
+            incremental_client.updated_at = "2026-07-29T10:10:00.000Z"
+            incremental_client.avatar = "avatars::version-2"
+            avatar_changed_incremental = await incremental_client.update_recent_member_avatars_from_florality()
         finally:
             florality_module.repo = original_florality_repo
         _check(
@@ -597,6 +641,19 @@ async def main() -> None:
         _check(
             "failed avatar ids should be skippable so later batches can continue",
             skipped_failed_batch.remaining == 0 and not skipped_failed_batch.failed_names,
+        )
+        _check(
+            "initial incremental avatar check should download the recent avatar",
+            initial_incremental.downloaded_names == ("Florality Imported Member",),
+        )
+        _check(
+            "profile-only changes should not redownload an unchanged avatar",
+            profile_only_incremental.unchanged == 1 and incremental_client.download_count == 2,
+        )
+        _check(
+            "changed avatar fingerprints should trigger exactly one later download",
+            avatar_changed_incremental.downloaded_names == ("Florality Imported Member",)
+            and incremental_client.download_count == 2,
         )
 
         imported_reference = member_reference(imported_member["id"])

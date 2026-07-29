@@ -60,9 +60,14 @@ TEXTS = {
     "new_member": {"ru": "Новая личность", "en": "New member", "it": "Nuovo membro"},
     "import_florality": {"ru": "Импорт из Florality", "en": "Import from Florality", "it": "Importa da Florality"},
     "download_florality_avatars": {
-        "ru": "Загрузить аватары из Florality",
-        "en": "Download Florality avatars",
-        "it": "Scarica avatar da Florality",
+        "ru": "Полная проверка недостающих аватаров",
+        "en": "Full missing-avatar check",
+        "it": "Controllo completo degli avatar mancanti",
+    },
+    "update_florality_avatars": {
+        "ru": "Обновить изменённые аватары",
+        "en": "Update changed avatars",
+        "it": "Aggiorna gli avatar modificati",
     },
     "download_florality_categories": {
         "ru": "Загрузить категории из Florality",
@@ -234,6 +239,21 @@ TEXTS = {
         "ru": "Загрузка аватаров завершена.\n\nЗагружены:\n{downloaded}\n\nОшибки:\n{failed}\n\nУже были: {existing}\nБез аватара во Florality: {no_avatar}\nНеоднозначные совпадения: {ambiguous}\nНет локальной личности: {missing_local}\nОсталось загрузить: {remaining}",
         "en": "Avatar download finished.\n\nDownloaded:\n{downloaded}\n\nFailed:\n{failed}\n\nAlready present: {existing}\nNo Florality avatar: {no_avatar}\nAmbiguous matches: {ambiguous}\nMissing local member: {missing_local}\nRemaining: {remaining}",
         "it": "Download avatar completato.\n\nScaricati:\n{downloaded}\n\nErrori:\n{failed}\n\nGia presenti: {existing}\nSenza avatar in Florality: {no_avatar}\nCorrispondenze ambigue: {ambiguous}\nMembro locale assente: {missing_local}\nRimanenti: {remaining}",
+    },
+    "florality_avatar_update_started": {
+        "ru": "Проверяю последние изменения личностей Florality и обновляю только изменившиеся аватары...",
+        "en": "Checking recent Florality member changes and updating only changed avatars...",
+        "it": "Controllo le modifiche recenti dei membri Florality e aggiorno solo gli avatar modificati...",
+    },
+    "florality_avatar_update_limited": {
+        "ru": "\n\n⚠️ Florality вернул только последние 50 изменений, поэтому более старые смены аватаров могли не попасть в очередь. Полная проверка отдельно найдёт только недостающие файлы.",
+        "en": "\n\n⚠️ Florality returned only the latest 50 changes, so older avatar changes may not have entered the queue. The separate full check only finds missing files.",
+        "it": "\n\n⚠️ Florality ha restituito solo le ultime 50 modifiche, quindi i cambi di avatar più vecchi potrebbero non essere entrati in coda. Il controllo completo separato trova solo i file mancanti.",
+    },
+    "florality_avatar_update_done": {
+        "ru": "Точечное обновление аватаров завершено.\n\nЗагружены:\n{downloaded}\n\nОшибки (останутся в очереди):\n{failed}\n\nИзменений личности без смены аватара: {unchanged}\nБез аватара во Florality: {no_avatar}\nНеоднозначные совпадения: {ambiguous}\nНет локальной личности: {missing_local}\nЗаписей в текущей ленте: {recent}\nОсталось в очереди: {remaining}{warning}",
+        "en": "Incremental avatar update finished.\n\nDownloaded:\n{downloaded}\n\nFailed (kept in queue):\n{failed}\n\nMember changes without an avatar change: {unchanged}\nNo Florality avatar: {no_avatar}\nAmbiguous matches: {ambiguous}\nMissing local member: {missing_local}\nRecords in the current activity feed: {recent}\nRemaining in queue: {remaining}{warning}",
+        "it": "Aggiornamento incrementale degli avatar completato.\n\nScaricati:\n{downloaded}\n\nErrori (mantenuti in coda):\n{failed}\n\nModifiche del membro senza cambio avatar: {unchanged}\nSenza avatar in Florality: {no_avatar}\nCorrispondenze ambigue: {ambiguous}\nMembro locale assente: {missing_local}\nRecord nel feed attività corrente: {recent}\nRimanenti in coda: {remaining}{warning}",
     },
     "florality_category_sync_started": {
         "ru": "Начинаю последовательную загрузку категорий Florality. Полный проход может занять несколько минут...",
