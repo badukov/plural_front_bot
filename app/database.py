@@ -133,6 +133,15 @@ CREATE TABLE IF NOT EXISTS sync_state (
     updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS florality_avatar_state (
+    remote_member_id TEXT PRIMARY KEY,
+    local_member_id TEXT,
+    avatar_fingerprint TEXT NOT NULL,
+    remote_updated_at INTEGER NOT NULL DEFAULT 0,
+    local_avatar_path TEXT,
+    synced_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_members_name ON members(name);
 CREATE INDEX IF NOT EXISTS idx_member_groups_member ON member_groups(member_id);
 CREATE INDEX IF NOT EXISTS idx_member_groups_group ON member_groups(group_id);
@@ -143,6 +152,7 @@ CREATE INDEX IF NOT EXISTS idx_front_history_archive_created_at ON front_history
 CREATE INDEX IF NOT EXISTS idx_florality_sessions_started ON florality_front_sessions(started_at);
 CREATE INDEX IF NOT EXISTS idx_florality_sessions_ended ON florality_front_sessions(ended_at);
 CREATE INDEX IF NOT EXISTS idx_florality_sessions_archive_started ON florality_front_sessions_archive(started_at);
+CREATE INDEX IF NOT EXISTS idx_florality_avatar_local_member ON florality_avatar_state(local_member_id);
 """
 
 

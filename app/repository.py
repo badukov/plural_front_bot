@@ -687,6 +687,54 @@ class Repository:
             )
             await db.commit()
 
+    async def get_florality_avatar_state(self, remote_member_id: str) -> dict[str, Any] | None:
+        async with self._connect() as db:
+            cursor = await db.execute(
+                """
+                SELECT remote_member_id, local_member_id, avatar_fingerprint,
+                       remote_updated_at, local_avatar_path, synced_at
+                FROM florality_avatar_state
+                WHERE remote_member_id=?
+                """,
+                (remote_member_id,),
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def upsert_florality_avatar_state(
+        self,
+        remote_member_id: str,
+        local_member_id: str | None,
+        avatar_fingerprint: str,
+        remote_updated_at: int,
+        local_avatar_path: str | None,
+    ) -> None:
+        now = _now_ms()
+        async with self._connect() as db:
+            await db.execute(
+                """
+                INSERT INTO florality_avatar_state(
+                    remote_member_id, local_member_id, avatar_fingerprint,
+                    remote_updated_at, local_avatar_path, synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(remote_member_id) DO UPDATE SET
+                    local_member_id=excluded.local_member_id,
+                    avatar_fingerprint=excluded.avatar_fingerprint,
+                    remote_updated_at=excluded.remote_updated_at,
+                    local_avatar_path=excluded.local_avatar_path,
+                    synced_at=excluded.synced_at
+                """,
+                (
+                    remote_member_id,
+                    local_member_id,
+                    avatar_fingerprint,
+                    remote_updated_at,
+                    local_avatar_path,
+                    now,
+                ),
+            )
+            await db.commit()
+
     async def upsert_florality_front_sessions(self, sessions: list[dict[str, Any]]) -> tuple[int, int]:
         inserted = 0
         changed = 0

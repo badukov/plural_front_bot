@@ -127,6 +127,12 @@ def add_member_menu_keyboard(
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=t("import_florality", lang), callback_data="add:import_florality")],
+            [
+                InlineKeyboardButton(
+                    text=t("update_florality_avatars", lang),
+                    callback_data="add:update_avatars_florality",
+                )
+            ],
             [InlineKeyboardButton(text=t("download_florality_avatars", lang), callback_data="add:avatars_florality")],
             [
                 InlineKeyboardButton(

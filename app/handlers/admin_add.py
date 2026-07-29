@@ -14,6 +14,7 @@ from app.florality import (
     sync_florality_imported_member_categories,
     sync_florality_member,
     sync_florality_member_avatars,
+    update_florality_member_avatars,
 )
 from app.formatters import format_member_brief, split_long_message
 from app.i18n import is_button_text, lang_from_callback, lang_from_message, t
@@ -302,6 +303,39 @@ async def download_avatars_from_florality(callback: CallbackQuery) -> None:
         ambiguous=ambiguous,
         missing_local=missing_local,
         remaining=remaining + len(failed_names),
+    )
+    if callback.message:
+        await callback.message.edit_text(text, reply_markup=add_member_menu_keyboard(lang))
+
+
+@router.callback_query(lambda callback: callback.data == "add:update_avatars_florality")
+async def update_avatars_from_florality(callback: CallbackQuery) -> None:
+    lang = lang_from_callback(callback)
+    if not is_admin_callback(callback):
+        await callback.answer(t("not_enough_rights", lang), show_alert=True)
+        return
+    if not settings.florality_api_token:
+        await callback.answer(t("florality_not_configured", lang), show_alert=True)
+        return
+
+    await callback.answer()
+    if callback.message:
+        await callback.message.edit_text(t("florality_avatar_update_started", lang))
+
+    result = await update_florality_member_avatars()
+    warning = t("florality_avatar_update_limited", lang) if result.activity_limited else ""
+    text = t(
+        "florality_avatar_update_done",
+        lang,
+        downloaded=_names_block(result.downloaded_names),
+        failed=_names_block(result.failed_names),
+        unchanged=result.unchanged,
+        no_avatar=result.no_avatar,
+        ambiguous=result.skipped_ambiguous,
+        missing_local=result.skipped_missing_local,
+        recent=result.recent_updates,
+        remaining=result.remaining,
+        warning=warning,
     )
     if callback.message:
         await callback.message.edit_text(text, reply_markup=add_member_menu_keyboard(lang))
